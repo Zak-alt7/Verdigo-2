@@ -1,19 +1,19 @@
 ﻿using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using NuGet.Protocol;
 using System.Security.Claims;
 using Vertigo.Data;
 using Vertigo.Models;
 using Vertigo.Utils;
-using static System.Runtime.InteropServices.JavaScript.JSType;
 
 namespace Vertigo.Controllers
 {
     [ApiController]
-    [Route("[controller]")]
-    public class AccountController : Controller
+    [Route("api/[controller]")]
+    [Authorize]
+    public class AccountController : ControllerBase
     {
         private readonly VertigoContext _context;
 
@@ -39,15 +39,8 @@ namespace Vertigo.Controllers
                         Nom = u.Nom,
                         Role = u.Role,
                         Email = u.Email,
-                        Telephone = u.Telephone,
                         NBReport = u.NBReport,
-                        Etudiant = u.Etudiant,
-                        NumCarteEtu = u.NumCarteEtu,
-                        ProfilImagePath = u.ProfilImagePath,
-                        Wilaya = u.Wilaya,
-                        DateInscription = u.DateInscription,
-                        BAN = u.BAN
-                        // MotDePasse intentionally left empty — never expose the hash.
+                        Etudiant = u.Etudiant
                     })
                     .FirstOrDefaultAsync();
                 if (monProfil == null) return NotFound(new { message = "Utilisateur introuvable." });
@@ -118,12 +111,12 @@ namespace Vertigo.Controllers
                 return BadRequest(new { field = "NumCarteEtu", message = "Le numéro de carte est requis pour les étudiants." });
             }
             utilisateur.DateInscription = DateTime.Now;
-            if (ModelState.IsValid)
-            {
-                var existingUser = await _context.Utilisateur
-                            .Where(u => u.ID != utilisateur.ID && (u.Nom == utilisateur.Nom || u.Email == utilisateur.Email || u.Telephone == utilisateur.Telephone))
-                            .Select(u => new { u.Nom, u.Email, u.Telephone }) // On prend juste ce qu'on compare
-                            .FirstOrDefaultAsync();
+            
+            var existingUser = await _context.Utilisateur
+                        .Where(u => u.ID != utilisateur.ID && (u.Nom == utilisateur.Nom || u.Email == utilisateur.Email || u.Telephone == utilisateur.Telephone))
+                        .Select(u => new { u.Nom, u.Email, u.Telephone })
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync();
 
                 if (existingUser != null)
                 {
@@ -140,12 +133,19 @@ namespace Vertigo.Controllers
 
                     return BadRequest(new { errors });
                 }
+                var uti = new Utilisateur {
+                    Nom = utilisateur.Nom,
+                    Email = utilisateur.Email,
+                    Telephone = utilisateur.Telephone,
+                    MotDePasse = SecurityHelper.HashPassword(utilisateur.MotDePasse),
+                    Etudiant = utilisateur.Etudiant,
+                    NumCarteEtu = utilisateur.Etudiant ? utilisateur.NumCarteEtu : null,
+                    Wilaya = utilisateur.Wilaya,
 
-                utilisateur.DateInscription = DateTime.Now;
-                utilisateur.MotDePasse = SecurityHelper.HashPassword(utilisateur.MotDePasse);
-                utilisateur.Role = "Client";
-
-                _context.Add(utilisateur);
+                    DateInscription = DateTime.Now,
+                    Role = "Client"
+                }; 
+                _context.Add(uti);
                 await _context.SaveChangesAsync();
 
                 
@@ -164,9 +164,6 @@ namespace Vertigo.Controllers
                 return Ok(new { message = "Compte créé avec succès", userId = utilisateur.ID });
         }
 
-            return BadRequest(ModelState);
-        }
-
 
         // POST: Account/Logout
         [HttpPost("logout")]
@@ -177,24 +174,8 @@ namespace Vertigo.Controllers
         }
 
         // POST: Account/Edit FINI
-        // Editable profile fields — all optional so partial updates don't trip
-        // the signup-only [Required] rules on the Utilisateur entity.
-        public class EditProfileRequest
-        {
-            public string? Nom { get; set; }
-            public string? Email { get; set; }
-            public string? Telephone { get; set; }
-            public string? MotDePasse { get; set; }
-            public string? Role { get; set; }
-            public string? ProfilImagePath { get; set; }
-            public string? Wilaya { get; set; }
-            public bool Etudiant { get; set; }
-            public string? NumCarteEtu { get; set; }
-            public bool BAN { get; set; }
-        }
-
         [HttpPost("edit/{id}")]
-        public async Task<ActionResult<object>> Edit(int id, [FromBody] EditProfileRequest utilisateur)
+        public async Task<ActionResult<object>> Edit(int id, [FromBody] Utilisateur utilisateur)
         {
             // 1. Recup ID 
             var currentUserIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -206,10 +187,6 @@ namespace Vertigo.Controllers
             if (isAdmin || (currentUserId == id && !utilisateur.BAN))
             {
                 ModelState.Remove("ID");
-                // Allow empty password to mean "keep current"
-                if (string.IsNullOrEmpty(utilisateur.MotDePasse)) ModelState.Remove("MotDePasse");
-                // ProfilImagePath optional on edit
-                if (string.IsNullOrEmpty(utilisateur.ProfilImagePath)) ModelState.Remove("ProfilImagePath");
 
                 if (ModelState.IsValid)
                 {
@@ -222,6 +199,7 @@ namespace Vertigo.Controllers
                     var existingUser = await _context.Utilisateur
                             .Where(u => u.ID != id && (u.Nom == utilisateur.Nom || u.Email == utilisateur.Email || u.Telephone == utilisateur.Telephone))
                             .Select(u => new { u.Nom, u.Email, u.Telephone }) // On prend juste ce qu'on compare
+                            .AsNoTracking()
                             .FirstOrDefaultAsync();
 
                     if (existingUser != null)
@@ -247,8 +225,7 @@ namespace Vertigo.Controllers
                     if (userInDb.Etudiant!=utilisateur.Etudiant) userInDb.Etudiant = utilisateur.Etudiant;
                     if ((userInDb.Etudiant == utilisateur.Etudiant)&&(userInDb.NumCarteEtu!=utilisateur.NumCarteEtu)) userInDb.NumCarteEtu = utilisateur.Etudiant ? utilisateur.NumCarteEtu : null;
 
-                    if (!string.IsNullOrEmpty(utilisateur.ProfilImagePath)) userInDb.ProfilImagePath = utilisateur.ProfilImagePath;
-                    if (utilisateur.Wilaya != null) userInDb.Wilaya = utilisateur.Wilaya;
+                    if (utilisateur.ProfilImagePath != null) userInDb.ProfilImagePath = utilisateur.ProfilImagePath;
                 
 
                 await _context.SaveChangesAsync();
@@ -310,5 +287,29 @@ namespace Vertigo.Controllers
             }
         }
 
+        [HttpGet("refresh")]
+        public async Task<ActionResult<object>> RefreshClaims()
+        {
+            var userIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userIdStr)) return Unauthorized();
+
+            var user = await _context.Utilisateur.FindAsync(int.Parse(userIdStr));
+            if (user == null) return NotFound();
+
+            var claims = new List<Claim> {
+        new Claim(ClaimTypes.NameIdentifier, user.ID.ToString()),
+        new Claim(ClaimTypes.Name, user.Nom),
+        new Claim(ClaimTypes.Role, user.Role),
+        };
+
+            var claimsIdentity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
+
+            await HttpContext.SignInAsync(
+                CookieAuthenticationDefaults.AuthenticationScheme,
+                new ClaimsPrincipal(claimsIdentity)
+            );
+
+            return Ok(new { message = "Claims rafraîchis avec succès", role = user.Role });
+        }
     }
 }

@@ -12,8 +12,8 @@ using Vertigo.Data;
 namespace Vertigo.Migrations
 {
     [DbContext(typeof(VertigoContext))]
-    [Migration("20260407160557_InitialFinal")]
-    partial class InitialFinal
+    [Migration("20260531153639_DataB")]
+    partial class DataB
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -33,16 +33,37 @@ namespace Vertigo.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("IDBoutique"));
 
-                    b.Property<string>("AdresseBoutique")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
                     b.Property<bool>("BAN")
                         .HasColumnType("bit");
 
+                    b.Property<string>("BoutiqueImagePath")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("CuisineType")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("DateCreation")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
                     b.Property<int>("IdGerant")
                         .HasColumnType("int");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("float");
+
+                    b.Property<string>("Localisation")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("float");
 
                     b.Property<int>("NBReport")
                         .HasColumnType("int");
@@ -55,7 +76,15 @@ namespace Vertigo.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<string>("PhoneNumber")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
                     b.Property<string>("Registre")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.PrimitiveCollection<string>("Report")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
@@ -82,10 +111,6 @@ namespace Vertigo.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
 
-                    b.Property<string>("BoutiqueImagePath")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(max)");
-
                     b.Property<int>("ClientID")
                         .HasColumnType("int");
 
@@ -100,6 +125,11 @@ namespace Vertigo.Migrations
 
                     b.Property<bool>("Reduction")
                         .HasColumnType("bit");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
                     b.Property<bool>("Statut")
                         .HasColumnType("bit");
@@ -121,13 +151,29 @@ namespace Vertigo.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
 
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal>("DiscountPercentage")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<int>("IdBoutique")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("NBdispo")
                         .HasColumnType("int");
 
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
+
+                    b.Property<decimal>("OriginalPrice")
+                        .HasColumnType("decimal(18,2)");
 
                     b.Property<string>("PanierImagePath")
                         .IsRequired()
@@ -136,21 +182,119 @@ namespace Vertigo.Migrations
                     b.Property<decimal>("PanierPrix")
                         .HasColumnType("decimal(18,2)");
 
-                    b.PrimitiveCollection<string>("Produit")
+                    b.Property<bool>("Statut")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Types")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<double>("Reduction")
-                        .HasColumnType("float");
+                    b.Property<DateTime?>("ValidFrom")
+                        .HasColumnType("datetime2");
 
-                    b.Property<bool>("Statut")
-                        .HasColumnType("bit");
+                    b.Property<DateTime?>("ValidUntil")
+                        .HasColumnType("datetime2");
 
                     b.HasKey("ID");
 
                     b.HasIndex("IdBoutique");
 
                     b.ToTable("Panier");
+                });
+
+            modelBuilder.Entity("Vertigo.Models.RecurringSubscription", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("BoutiqueId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("CancelledAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("FailureCount")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("LastAttemptAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("LastFailureReason")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime?>("LastSuccessAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("MaxFailures")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("int");
+
+                    b.Property<int>("TargetDay")
+                        .HasColumnType("int");
+
+                    b.Property<TimeSpan>("TargetTime")
+                        .HasColumnType("time");
+
+                    b.Property<int>("UtilisateurId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BoutiqueId");
+
+                    b.HasIndex("UtilisateurId");
+
+                    b.HasIndex(new[] { "Status", "TargetDay" }, "IX_Subscription_Status_TargetDay");
+
+                    b.ToTable("Subscriptions");
+                });
+
+            modelBuilder.Entity("Vertigo.Models.ReservationAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("AppliedDiscountPercentage")
+                        .HasColumnType("int");
+
+                    b.Property<int>("AttemptNumber")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AttemptedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal?>("DiscountedPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("FailureReason")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("OriginalPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<Guid?>("ReservedOfferId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("SubscriptionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("Success")
+                        .HasColumnType("bit");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex(new[] { "SubscriptionId" }, "IX_ReservationAttempt_SubscriptionId");
+
+                    b.ToTable("Attempts");
                 });
 
             modelBuilder.Entity("Vertigo.Models.Utilisateur", b =>
@@ -193,6 +337,10 @@ namespace Vertigo.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.PrimitiveCollection<string>("Report")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Role")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -200,6 +348,10 @@ namespace Vertigo.Migrations
                     b.Property<string>("Telephone")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Wilaya")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.HasKey("ID");
 
@@ -289,6 +441,25 @@ namespace Vertigo.Migrations
 
                     b.Navigation("Note")
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Vertigo.Models.RecurringSubscription", b =>
+                {
+                    b.HasOne("Vertigo.Models.Boutique", "Boutique")
+                        .WithMany()
+                        .HasForeignKey("BoutiqueId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("Vertigo.Models.Utilisateur", "Utilisateur")
+                        .WithMany()
+                        .HasForeignKey("UtilisateurId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.Navigation("Boutique");
+
+                    b.Navigation("Utilisateur");
                 });
 #pragma warning restore 612, 618
         }

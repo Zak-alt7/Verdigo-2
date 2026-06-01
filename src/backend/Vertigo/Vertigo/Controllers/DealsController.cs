@@ -1,10 +1,11 @@
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using Vertigo.Data;
 using Vertigo.Dtos;
 using Vertigo.Models;
+using Vertigo.Services;
 
 namespace Vertigo.Controllers
 {
@@ -14,10 +15,12 @@ namespace Vertigo.Controllers
     public class DealsController : ControllerBase
     {
         private readonly VertigoContext _context;
+        private readonly FileService _fileService;
 
-        public DealsController(VertigoContext context)
+        public DealsController(VertigoContext context, FileService fileService)
         {
             _context = context;
+            _fileService = fileService;
         }
 
         // GET /api/deals/mine — all baskets for the current merchant's boutique
@@ -51,6 +54,20 @@ namespace Vertigo.Controllers
 
             var discounted = Math.Round(req.OriginalPrice * (1m - req.DiscountPercentage / 100m), 2);
             if (discounted < 0) discounted = 0;
+            var existingPanier = await _context.Panier
+                            .Where(u => u.IdBoutique == boutique.IDBoutique && (u.Name == req.Name))
+                            .Select(u => new { u.Name })
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync();
+            if (existingPanier != null)
+            {
+                var errors = new List<object>();
+
+                if (existingPanier.Name == req.Name)
+                    errors.Add(new { field = "Nom", message = "Ce nom de panier est déjà pris." });
+
+                return BadRequest(new { errors });
+            }
 
             var panier = new Panier
             {
@@ -92,6 +109,21 @@ namespace Vertigo.Controllers
             var discounted = Math.Round(req.OriginalPrice * (1m - req.DiscountPercentage / 100m), 2);
             if (discounted < 0) discounted = 0;
 
+            var existingPanier = await _context.Panier
+                            .Where(u => u.ID != id && u.IdBoutique == panier.IdBoutique && (u.Name == req.Name))
+                            .Select(u => new { u.Name })
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync();
+            if (existingPanier != null)
+                    {
+                        var errors = new List<object>();
+
+                        if (existingPanier.Name == req.Name)
+                        errors.Add(new { field = "Nom", message = "Ce nom de panier est déjà pris." });
+
+                        return BadRequest(new { errors });
+                    }
+
             panier.Name = req.Name;
             panier.Description = req.Description;
             panier.Types = req.Types;
@@ -103,8 +135,23 @@ namespace Vertigo.Controllers
             panier.ValidFrom = req.ValidFrom ?? panier.ValidFrom;
             panier.ValidUntil = req.ValidUntil;
             panier.IsActive = req.IsActive;
-            if (!string.IsNullOrWhiteSpace(req.PanierImagePath))
-                panier.PanierImagePath = req.PanierImagePath!;
+
+            if (!string.IsNullOrWhiteSpace(req.PanierImagePath) && req.PanierImagePath != panier.PanierImagePath)
+            {
+                if (panier.PanierImagePath != panier.Boutique.BoutiqueImagePath)
+                {
+                    _fileService.DeleteFile(panier.PanierImagePath);
+                }
+                panier.PanierImagePath = req.PanierImagePath;
+            }
+            else if (string.IsNullOrWhiteSpace(req.PanierImagePath))
+            {
+                if (panier.PanierImagePath != panier.Boutique.BoutiqueImagePath)
+                {
+                    _fileService.DeleteFile(panier.PanierImagePath);
+                }
+                panier.PanierImagePath = panier.Boutique.BoutiqueImagePath;
+            }
 
             await _context.SaveChangesAsync();
             return Ok(ToDto(panier));

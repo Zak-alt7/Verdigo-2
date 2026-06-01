@@ -29,11 +29,13 @@ namespace Vertigo.Controllers
             var now = DateTime.UtcNow;
 
             var candidates = await _context.Boutique
+                .AsNoTracking()
                 .Where(b => b.Latitude != null && b.Longitude != null && !b.BAN)
                 .Select(b => new
                 {
                     Boutique = b,
                     ActiveOffers = _context.Panier
+                        .AsNoTracking()
                         .Where(p => p.IdBoutique == b.IDBoutique
                             && p.IsActive
                             && p.DiscountPercentage > 0
@@ -45,10 +47,14 @@ namespace Vertigo.Controllers
                 .ToListAsync();
 
             var results = new List<NearbyRestaurantDto>();
+
             foreach (var x in candidates)
             {
                 var b = x.Boutique;
-                var distance = HaversineKm(latitude, longitude, b.Latitude!.Value, b.Longitude!.Value);
+
+                if (!b.Latitude.HasValue || !b.Longitude.HasValue) continue;
+
+                var distance = HaversineKm(latitude, longitude, b.Latitude.Value, b.Longitude.Value);
                 if (distance > radiusKm) continue;
 
                 results.Add(new NearbyRestaurantDto
@@ -86,61 +92,12 @@ namespace Vertigo.Controllers
             {
                 "distance" => results.OrderBy(r => r.DistanceKm).ToList(),
                 "rating" => results.OrderByDescending(r => r.Rating).ToList(),
-                _ => results.OrderByDescending(r => r.Offers.Max(o => o.DiscountPercentage)).ToList(),
+                _ => results.OrderByDescending(r =>
+                    r.Offers.Any() ? r.Offers.Max(o => o.DiscountPercentage) : 0
+                ).ToList(),
             };
 
             return Ok(results);
-        }
-
-        // GET /api/restaurants/{id}?latitude=&longitude= — single restaurant + all its active deals
-        [HttpGet("{id:int}")]
-        public async Task<ActionResult<NearbyRestaurantDto>> Detail(
-            int id,
-            [FromQuery] double? latitude,
-            [FromQuery] double? longitude)
-        {
-            var b = await _context.Boutique.FirstOrDefaultAsync(x => x.IDBoutique == id && !x.BAN);
-            if (b == null) return NotFound();
-
-            var now = DateTime.UtcNow;
-            var offers = await _context.Panier
-                .Where(p => p.IdBoutique == b.IDBoutique
-                    && p.IsActive
-                    && (p.ValidUntil == null || p.ValidUntil > now)
-                    && (p.ValidFrom == null || p.ValidFrom <= now))
-                .OrderByDescending(p => p.DiscountPercentage)
-                .ToListAsync();
-
-            double distanceKm = 0;
-            if (latitude.HasValue && longitude.HasValue && b.Latitude.HasValue && b.Longitude.HasValue)
-                distanceKm = Math.Round(HaversineKm(latitude.Value, longitude.Value, b.Latitude.Value, b.Longitude.Value), 2);
-
-            return Ok(new NearbyRestaurantDto
-            {
-                Id = b.IDBoutique,
-                Name = b.NomBoutique,
-                Address = b.Localisation,
-                Ville = b.Ville,
-                Latitude = b.Latitude ?? 0,
-                Longitude = b.Longitude ?? 0,
-                CuisineType = b.CuisineType,
-                Rating = b.Note?.Note ?? 0.0,
-                ImageUrl = b.BoutiqueImagePath,
-                PhoneNumber = b.PhoneNumber,
-                DistanceKm = distanceKm,
-                Offers = offers.Select(o => new OfferDto
-                {
-                    Id = o.ID,
-                    Title = o.Name,
-                    Description = o.Description,
-                    DiscountPercentage = o.DiscountPercentage,
-                    OriginalPrice = o.OriginalPrice,
-                    DiscountedPrice = o.PanierPrix,
-                    ValidFrom = o.ValidFrom,
-                    ValidUntil = o.ValidUntil,
-                    ImageUrl = o.PanierImagePath
-                }).ToList()
-            });
         }
 
         private static double HaversineKm(double lat1, double lng1, double lat2, double lng2)

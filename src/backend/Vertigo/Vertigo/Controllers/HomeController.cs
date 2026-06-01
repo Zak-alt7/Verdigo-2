@@ -4,7 +4,7 @@ using Vertigo.Data;
 
 namespace Vertigo.Controllers
 {
-    public class HomeController : Controller
+    public class HomeController : ControllerBase
     {
         private readonly VertigoContext _context;
 
@@ -16,9 +16,9 @@ namespace Vertigo.Controllers
         [HttpGet("init")]
         public async Task<ActionResult<object>> GetHomeInit()
         { 
-            var nbBoutiques = await _context.Boutique.CountAsync();
-            var nbCommandes = await _context.Commande.CountAsync();
-            var nbVilles = await _context.Boutique.Select(b => b.Ville).Distinct().CountAsync();
+            var nbBoutiques = await _context.Boutique.AsNoTracking().CountAsync();
+            var nbCommandes = await _context.Commande.AsNoTracking().CountAsync();
+            var nbVilles = await _context.Boutique.AsNoTracking().Select(b => b.Ville).Distinct().CountAsync();
 
             return Ok(new
             {
@@ -37,5 +37,6 @@ namespace Vertigo.Controllers
             });
         }
     }
-    }
+    
+}
 

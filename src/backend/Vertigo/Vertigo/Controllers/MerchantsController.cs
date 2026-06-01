@@ -1,12 +1,11 @@
-using System.Security.Claims;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using Vertigo.Data;
 using Vertigo.Dtos;
 using Vertigo.Models;
+using Vertigo.Services;
 
 namespace Vertigo.Controllers
 {
@@ -16,28 +15,50 @@ namespace Vertigo.Controllers
     public class MerchantsController : ControllerBase
     {
         private readonly VertigoContext _context;
+        private readonly ILogger<MerchantsController> _logger;
+        private readonly FileService _fileService;
 
-        public MerchantsController(VertigoContext context)
+        public MerchantsController(VertigoContext context, ILogger<MerchantsController> logger, FileService fileService)
         {
             _context = context;
+            _logger = logger;
+            _fileService = fileService;
         }
-
-        // POST /api/merchants/apply — submit application to become a merchant
-        [HttpPost("apply")]
+            // POST /api/merchants/apply — submit application to become a merchant
+            [HttpPost("apply")]
         public async Task<ActionResult<MerchantApplicationDto>> Apply([FromBody] MerchantApplicationRequest req)
         {
             var userId = GetUserId();
             if (userId == null) return Unauthorized();
-
+            var userDetail = await _context.Utilisateur.FindAsync(userId);
+            if (userDetail.Role != "Client") return Unauthorized();
+            if (userDetail.BAN) return Unauthorized();
+            if (userDetail.Etudiant) return BadRequest( new {message = "Désolé, les comptes étudiants ne peuvent pas créer de boutique."});
+            
             var existing = await _context.Boutique.FirstOrDefaultAsync(b => b.IdGerant == userId.Value);
             if (existing != null) return BadRequest(new { message = "You already have a pending or approved application." });
 
-            // Clients browse by location, so a boutique MUST have coordinates or it
-            // never appears in the nearby/deals feed. If the form didn't provide any
-            // (no map picker), fall back to the wilaya's coordinates.
-            var (wLat, wLng) = WilayaCoords(req.Ville);
-            var lat = req.Latitude ?? wLat;
-            var lng = req.Longitude ?? wLng;
+            var existingBoutique = await _context.Boutique
+                            .Where(u => (u.NomBoutique == req.NomBoutique || u.Localisation == req.Localisation || u.Registre == req.Registre))
+                            .Select(u => new { u.NomBoutique, u.Localisation, u.Registre })
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync();
+
+            if (existingBoutique != null)
+            {
+                var errors = new List<object>();
+
+                if (existingBoutique.NomBoutique == req.NomBoutique)
+                    errors.Add(new { field = "Nom", message = "Ce nom est déjà pris." }); 
+
+                if (existingBoutique.Localisation == req.Localisation)
+                    errors.Add(new { field = "Localisation", message = "Cet Localisation est déjà utilisé." });
+
+                if (existingBoutique.Registre == req.Registre)
+                    errors.Add(new { field = "Registre", message = "Ce Registre est déjà lié à une." });
+
+                return BadRequest(new { errors });
+            }
 
             var boutique = new Boutique
             {
@@ -47,8 +68,8 @@ namespace Vertigo.Controllers
                 Localisation = req.Localisation,
                 Registre = req.Registre,
                 IdGerant = userId.Value,
-                Latitude = lat,
-                Longitude = lng,
+                Latitude = req.Latitude,
+                Longitude = req.Longitude,
                 CuisineType = req.CuisineType,
                 PhoneNumber = req.PhoneNumber,
                 BoutiqueImagePath = req.BoutiqueImagePath ?? string.Empty,
@@ -63,6 +84,8 @@ namespace Vertigo.Controllers
 
             _context.Boutique.Add(boutique);
             await _context.SaveChangesAsync();
+
+            _logger.LogInformation("Utilisateur {UserId} a déposé un dossier pour la boutique {Nom}", userId, req.NomBoutique);
 
             return Ok(await BuildDto(boutique.IDBoutique));
         }
@@ -107,12 +130,12 @@ namespace Vertigo.Controllers
             if (b.Valide) return BadRequest(new { message = "Already approved." });
 
             b.Valide = true;
-            if (b.Gerant != null && b.Gerant.Role != Roles.Admin)
-            {
-                b.Gerant.Role = Roles.Gerant;
-            }
+            if (b.Gerant != null && b.Gerant.Role != Roles.Admin) b.Gerant.Role = Roles.Gerant;
 
             await _context.SaveChangesAsync();
+            var adminId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            _logger.LogInformation("L'administrateur {AdminId} a approuvé la boutique {BoutiqueId}", adminId, id);
+
             return Ok(new { message = "Application approved." });
         }
 
@@ -124,9 +147,14 @@ namespace Vertigo.Controllers
             var b = await _context.Boutique.FirstOrDefaultAsync(x => x.IDBoutique == id);
             if (b == null) return NotFound();
             if (b.Valide) return BadRequest(new { message = "Can't reject an approved merchant." });
-
+            
+            _fileService.DeleteFile(b.BoutiqueImagePath);
             _context.Boutique.Remove(b);
+            
             await _context.SaveChangesAsync();
+            var adminId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            _logger.LogWarning("L'administrateur {AdminId} a rejete la boutique {BoutiqueId}", adminId, id);
+
             return Ok(new { message = "Application rejected." });
         }
 
@@ -134,32 +162,6 @@ namespace Vertigo.Controllers
         {
             var idStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
             return int.TryParse(idStr, out var id) ? id : (int?)null;
-        }
-
-        // Approximate coordinates for Algerian wilayas, used as a fallback when an
-        // application doesn't include a precise map location. Defaults to Oran.
-        private static (double Lat, double Lng) WilayaCoords(string? ville)
-        {
-            var key = (ville ?? "").Trim().ToLowerInvariant();
-            return key switch
-            {
-                "alger" or "algiers" => (36.7538, 3.0588),
-                "oran" => (35.6969, -0.6331),
-                "constantine" => (36.3650, 6.6147),
-                "annaba" => (36.9000, 7.7667),
-                "blida" => (36.4703, 2.8277),
-                "batna" => (35.5550, 6.1741),
-                "setif" or "sétif" => (36.1898, 5.4108),
-                "sidi bel abbès" or "sidi bel abbes" => (35.1878, -0.6306),
-                "biskra" => (34.8500, 5.7333),
-                "tlemcen" => (34.8783, -1.3150),
-                "béjaïa" or "bejaia" => (36.7500, 5.0667),
-                "tizi ouzou" => (36.7118, 4.0458),
-                "mostaganem" => (35.9311, 0.0892),
-                "ghardaïa" or "ghardaia" => (32.4900, 3.6700),
-                "ouargla" => (31.9500, 5.3167),
-                _ => (35.6969, -0.6331),
-            };
         }
 
         private async Task<MerchantApplicationDto> BuildDto(int id)
@@ -185,9 +187,7 @@ namespace Vertigo.Controllers
             DateCreation = b.DateCreation,
             IdGerant = b.IdGerant,
             GerantNom = b.Gerant?.Nom ?? string.Empty,
-            GerantEmail = b.Gerant?.Email ?? string.Empty,
-            Rating = b.Note?.Note ?? 0.0,
-            RatingCount = b.Note?.NbNote ?? 0
+            GerantEmail = b.Gerant?.Email ?? string.Empty
         };
     }
 }

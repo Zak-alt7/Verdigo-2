@@ -14,10 +14,12 @@ namespace Vertigo.Controllers
     public class OrdersController : ControllerBase
     {
         private readonly VertigoContext _context;
+        private readonly ILogger<MerchantsController> _logger;
 
-        public OrdersController(VertigoContext context)
+        public OrdersController(VertigoContext context, ILogger<MerchantsController> logger)
         {
             _context = context;
+            _logger = logger;
         }
 
         // POST /api/orders — customer places an order for a basket
@@ -26,12 +28,20 @@ namespace Vertigo.Controllers
         {
             var userId = GetUserId();
             if (userId == null) return Unauthorized();
+            var uti = await _context.Utilisateur.FindAsync(userId);
+            if (uti == null) return Unauthorized(new { message = "Utilisateur introuvable." });
+            if (uti.BAN) return Unauthorized(new { message = "You can't order" });
 
             var panier = await _context.Panier
                 .Include(p => p.Boutique)
                 .FirstOrDefaultAsync(p => p.ID == req.PanierId);
-
             if (panier == null) return NotFound(new { message = "Basket not found." });
+
+            if (panier.Boutique == null) return BadRequest(new {message = "erreur"});
+            if (panier.Boutique.BAN) return BadRequest(new { message = "La boutique est BAN" });
+
+            if (userId == panier.Boutique.IdGerant) return Unauthorized(new { message = "You can't order from your restarant" });
+
             if (!panier.IsActive || panier.NBdispo <= 0)
                 return BadRequest(new { message = "This basket is no longer available." });
             if (panier.ValidUntil != null && panier.ValidUntil < DateTime.UtcNow)
@@ -48,62 +58,28 @@ namespace Vertigo.Controllers
             };
 
             panier.NBdispo -= 1;
-            if (panier.NBdispo <= 0) panier.Statut = false;
 
-            _context.Commande.Add(order);
-            await _context.SaveChangesAsync();
-
-            return Ok(await BuildOrderDto(order.ID));
-        }
-
-        // POST /api/orders/schedule — book the same basket for a chosen period.
-        // One order per day from StartDate to EndDate inclusive (max 7 days),
-        // as far as stock allows.
-        [HttpPost("schedule")]
-        public async Task<IActionResult> Schedule([FromBody] ScheduleOrderRequest req)
-        {
-            var userId = GetUserId();
-            if (userId == null) return Unauthorized();
-
-            var start = req.StartDate.Date;
-            var end = req.EndDate.Date;
-            var today = DateTime.UtcNow.Date;
-
-            if (end < start) return BadRequest(new { message = "End date is before start date." });
-            if (start < today) return BadRequest(new { message = "You can't book a date in the past." });
-
-            var days = (end - start).Days + 1;
-            if (days > 7) return BadRequest(new { message = "You can book at most 7 days." });
-
-            var panier = await _context.Panier
-                .Include(p => p.Boutique)
-                .FirstOrDefaultAsync(p => p.ID == req.PanierId);
-
-            if (panier == null) return NotFound(new { message = "Basket not found." });
-            if (!panier.IsActive || panier.NBdispo <= 0)
-                return BadRequest(new { message = "This basket is no longer available." });
-            if (panier.ValidUntil != null && panier.ValidUntil < DateTime.UtcNow)
-                return BadRequest(new { message = "This offer has expired." });
-
-            var placed = 0;
-            for (var i = 0; i < days && panier.NBdispo > 0; i++)
+            if (panier.NBdispo <= 0)
             {
-                _context.Commande.Add(new Commande
-                {
-                    ClientID = userId.Value,
-                    PanierID = panier.ID,
-                    DateDeCommande = start.AddDays(i),
-                    Prix = panier.PanierPrix,
-                    Reduction = panier.DiscountPercentage > 0,
-                    Statut = false
-                });
-                panier.NBdispo -= 1;
-                placed++;
+                panier.NBdispo = 0;
+                panier.Statut = false;
             }
-            if (panier.NBdispo <= 0) panier.Statut = false;
 
-            await _context.SaveChangesAsync();
-            return Ok(new { placed, message = $"Booked for {placed} day(s)." });
+            panier.Boutique.NBvente += 1;
+
+            try
+            {
+                _context.Commande.Add(order);
+                await _context.SaveChangesAsync();
+
+                _logger.LogInformation("Commande {OrderId} créée : Client {UserId} a acheté le panier {PanierId}",
+                    order.ID, userId, panier.ID);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new { message = "Une erreur est survenue, veuillez réessayer (problème de stock)." });
+            }
+            return Ok(await BuildOrderDto(order.ID));
         }
 
         // GET /api/orders/mine — customer's orders
@@ -118,6 +94,7 @@ namespace Vertigo.Controllers
                 .Include(c => c.Panier).ThenInclude(p => p.Boutique)
                 .Include(c => c.Client)
                 .OrderByDescending(c => c.DateDeCommande)
+                .AsNoTracking()
                 .ToListAsync();
 
             return Ok(orders.Select(ToDto));
@@ -130,141 +107,23 @@ namespace Vertigo.Controllers
             var userId = GetUserId();
             if (userId == null) return Unauthorized();
 
+            var boutique = await _context.Boutique
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.IdGerant == userId.Value);
+
+            if (boutique == null)
+                return BadRequest(new { message = "Vous ne gérez aucune boutique." });
+
             var orders = await _context.Commande
-                .Include(c => c.Panier).ThenInclude(p => p.Boutique)
-                .Include(c => c.Client)
-                .Where(c => c.Panier.Boutique.IdGerant == userId.Value)
+                .AsNoTracking()
+                .Include(c => c.Client) // Important pour que le marchand sache qui a commandé
+                .Include(c => c.Panier)
+                .Where(c => c.Panier.IdBoutique == boutique.IDBoutique)
                 .OrderByDescending(c => c.DateDeCommande)
+                .AsNoTracking()
                 .ToListAsync();
 
             return Ok(orders.Select(ToDto));
-        }
-
-        // GET /api/orders/{id}/client — customer details for one order (gérant only).
-        // Includes the customer's contact info, their review of this restaurant,
-        // and their order history with this restaurant.
-        [HttpGet("{id:int}/client")]
-        public async Task<IActionResult> ClientDetails(int id)
-        {
-            var userId = GetUserId();
-            if (userId == null) return Unauthorized();
-
-            var order = await _context.Commande
-                .Include(c => c.Panier).ThenInclude(p => p.Boutique)
-                .Include(c => c.Client)
-                .FirstOrDefaultAsync(c => c.ID == id);
-
-            if (order == null) return NotFound();
-            if (order.Panier?.Boutique == null || order.Panier.Boutique.IdGerant != userId.Value)
-                return Forbid();
-
-            var client = order.Client;
-            var boutiqueId = order.Panier.Boutique.IDBoutique;
-
-            var review = await _context.Avis
-                .FirstOrDefaultAsync(a => a.UtilisateurId == order.ClientID && a.BoutiqueId == boutiqueId);
-
-            var totalOrders = await _context.Commande
-                .CountAsync(c => c.ClientID == order.ClientID && c.Panier.IdBoutique == boutiqueId);
-            var completed = await _context.Commande
-                .CountAsync(c => c.ClientID == order.ClientID && c.Panier.IdBoutique == boutiqueId
-                    && (c.Status == OrderStatus.Delivered || c.Statut));
-
-            // Customer's aggregate rating (given by all merchants) + this merchant's own rating.
-            var clientRatings = await _context.ClientRating
-                .Where(r => r.ClientId == order.ClientID)
-                .ToListAsync();
-            var myRating = clientRatings.FirstOrDefault(r => r.GerantId == userId.Value);
-            var isDelivered = order.Status == OrderStatus.Delivered || order.Statut;
-
-            return Ok(new
-            {
-                clientName = client?.Nom ?? string.Empty,
-                phone = client?.Telephone ?? string.Empty,
-                email = client?.Email ?? string.Empty,
-                nbReport = client?.NBReport ?? 0,
-                etudiant = client?.Etudiant ?? false,
-                memberSince = client?.DateInscription,
-                order = new
-                {
-                    id = order.ID,
-                    panierName = order.Panier?.Name ?? string.Empty,
-                    prix = order.Prix,
-                    status = string.IsNullOrEmpty(order.Status) ? OrderStatus.Pending : order.Status,
-                    date = order.DateDeCommande,
-                },
-                review = review == null ? null : new
-                {
-                    note = review.Note,
-                    commentaire = review.Commentaire,
-                    date = review.DateCreation,
-                },
-                stats = new { totalOrders, completed },
-                canRateClient = isDelivered,
-                customerRating = new
-                {
-                    average = clientRatings.Count > 0 ? Math.Round(clientRatings.Average(r => r.Note), 1) : 0.0,
-                    count = clientRatings.Count,
-                },
-                myClientRating = myRating == null ? null : new
-                {
-                    note = myRating.Note,
-                    commentaire = myRating.Commentaire,
-                },
-            });
-        }
-
-        // POST /api/orders/{id}/rate-client — merchant rates the customer (1–5 + comment).
-        // Allowed only once the order is Delivered. Upserts one rating per merchant+customer.
-        [HttpPost("{id:int}/rate-client")]
-        public async Task<IActionResult> RateClient(int id, [FromBody] RateClientRequest req)
-        {
-            var userId = GetUserId();
-            if (userId == null) return Unauthorized();
-
-            if (req.Note < 1 || req.Note > 5)
-                return BadRequest(new { message = "Rating must be between 1 and 5 stars." });
-
-            var order = await _context.Commande
-                .Include(c => c.Panier).ThenInclude(p => p.Boutique)
-                .FirstOrDefaultAsync(c => c.ID == id);
-
-            if (order == null) return NotFound();
-            if (order.Panier?.Boutique == null || order.Panier.Boutique.IdGerant != userId.Value)
-                return Forbid();
-            if (!(order.Status == OrderStatus.Delivered || order.Statut))
-                return BadRequest(new { message = "You can only rate a customer after the order is delivered." });
-
-            var rating = await _context.ClientRating
-                .FirstOrDefaultAsync(r => r.GerantId == userId.Value && r.ClientId == order.ClientID);
-
-            if (rating == null)
-            {
-                rating = new ClientRating
-                {
-                    GerantId = userId.Value,
-                    ClientId = order.ClientID,
-                    Note = req.Note,
-                    Commentaire = string.IsNullOrWhiteSpace(req.Commentaire) ? null : req.Commentaire.Trim(),
-                    DateCreation = DateTime.UtcNow,
-                };
-                _context.ClientRating.Add(rating);
-            }
-            else
-            {
-                rating.Note = req.Note;
-                rating.Commentaire = string.IsNullOrWhiteSpace(req.Commentaire) ? null : req.Commentaire.Trim();
-                rating.DateCreation = DateTime.UtcNow;
-            }
-            await _context.SaveChangesAsync();
-
-            var all = await _context.ClientRating.Where(r => r.ClientId == order.ClientID).ToListAsync();
-            return Ok(new
-            {
-                message = "Customer rated.",
-                average = all.Count > 0 ? Math.Round(all.Average(r => r.Note), 1) : 0.0,
-                count = all.Count,
-            });
         }
 
         // POST /api/orders/{id}/complete — mark order as paid / fulfilled (legacy)
@@ -359,25 +218,6 @@ namespace Vertigo.Controllers
             _context.Commande.Remove(order);
             await _context.SaveChangesAsync();
             return Ok(new { message = "Order cancelled." });
-        }
-
-        // DELETE /api/orders/{id} — clean up a finished order from the client's list.
-        // Removes the row only (no restock); allowed for the owner's cancelled orders.
-        [HttpDelete("{id:int}")]
-        public async Task<IActionResult> Clean(int id)
-        {
-            var userId = GetUserId();
-            if (userId == null) return Unauthorized();
-
-            var order = await _context.Commande.FirstOrDefaultAsync(c => c.ID == id);
-            if (order == null) return NotFound();
-            if (order.ClientID != userId.Value) return Forbid();
-            if (order.Status != OrderStatus.Cancelled)
-                return BadRequest(new { message = "Only cancelled orders can be cleared." });
-
-            _context.Commande.Remove(order);
-            await _context.SaveChangesAsync();
-            return Ok(new { message = "Order removed." });
         }
 
         private int? GetUserId()
